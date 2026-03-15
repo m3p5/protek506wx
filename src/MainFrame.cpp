@@ -17,7 +17,7 @@
 #include <wx/settings.h>
 #include "Events.h"
 
-static const wxString APP_VERSION = "1.5.2";
+static const wxString APP_VERSION = "1.5.3";
 static const int      TIMER_MS    = 1000;
 
 wxBEGIN_EVENT_TABLE(MainFrame, wxFrame)
@@ -493,7 +493,7 @@ void MainFrame::DisplayReading(const wxString& modeName,
 
     m_lblMode->SetLabel(friendly);
 
-    wxString display = value.IsEmpty() ? "----" : value;
+    wxString display = value.IsEmpty() ? wxString("----") : value;
     if (!units.IsEmpty())
         display += " " + units;
     m_lblReading->SetLabel(display);

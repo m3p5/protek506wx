@@ -1,5 +1,9 @@
 # ChangeLog
 
+Version 1.5.3
+
+- Fixed MSVC build error (C2445) in MainFrame.cpp: the ternary expression assigning the live display value was ambiguous between `const char[5]` and `const wxString`. Resolved by wrapping the fallback literal in `wxString("----")`.
+
 Version 1.5.2
 
 - Increased spacing between stats label and value columns from 4 to 8 px for improved readability.

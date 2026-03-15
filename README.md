@@ -28,7 +28,7 @@ Built with **C++ 17** and **wxWidgets 3.2+**.
 
 ## Current Release
 
-- Version 1.5.2
+- Version 1.5.3
 
 ---
 
@@ -199,10 +199,13 @@ set wxWidgets_ROOT_DIR=C:\wx32
 #### Building Protek506Logger
 
 ```cmd
-mkdir build && cd build
-cmake .. -G "Visual Studio 17 2022" -A x64
-cmake --build . --config Release
-Release\Protek506Logger.exe
+mkdir build
+cmake -B build `
+    -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake `
+    -DVCPKG_TARGET_TRIPLET=x64-windows `
+    -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+build\Release\Protek506Logger.exe
 ```
 
 Or with MSYS2 / MinGW:
@@ -219,14 +222,14 @@ make -j$(nproc)
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
-| --------- | ------------- |
-| No ports listed | Driver not installed; try re-plugging adapter |
-| "Cannot open port" | Wrong port selected; port in use by another app |
-| "----" displayed, no data | RS232 mode not enabled on meter |
-| Garbled readings | Confirm 1200 baud, 7N2 in OS settings |
-| Linux: permission denied | User not in `dialout` group |
-| Windows: null-modem needed | Using PC's native COM port with straight cable |
+| Symptom                    | Likely cause                                    |
+| -------------------------- | ----------------------------------------------- |
+| No ports listed            | Driver not installed; try re-plugging adapter   |
+| "Cannot open port"         | Wrong port selected; port in use by another app |
+| "----" displayed, no data  | RS232 mode not enabled on meter                 |
+| Garbled readings           | Confirm 1200 baud, 7N2 in OS settings           |
+| Linux: permission denied   | User not in `dialout` group                     |
+| Windows: null-modem needed | Using PC's native COM port with straight cable  |
 
 ---
 
