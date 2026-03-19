@@ -21,8 +21,8 @@ Built with **C++ 17** and **wxWidgets 3.2+**.
 
 ## Screenshots
 
-![Protek 506 on macOS](./References/Protek506Logger-macOS.png)
-![Protek 506 Logger on Linux](./References/Protek506Logger-Linux.png)
+![Protek 506 on macOS](./screenshots/Protek506Logger-macOS.png)
+![Protek 506 Logger on Linux](./screenshots/Protek506Logger-Linux.png)
 
 ---
 
