@@ -1,5 +1,18 @@
 # ChangeLog
 
+Version 1.6.0
+
+- Recognize the manual overload token `0L` as well as `OL`, and keep MAX/AVG/MIN stats running across overload readings.
+- Parse resistance units `OHM` / `KOHM` / `MOHM` from the DATA FORMAT table, keep `OH` / `KOH` / `MOH` as fallbacks, normalize `uA` / `uF` to `µA` / `µF`, and classify `LOG UNDET` with the other logic-undefined tokens.
+- Use strict numeric parsing and the manual temperature forms `TEMP 0025 ^C` / `TEMP -0025 ^C`.
+- Detect POSIX USB-serial disconnects, keep a persistent receive buffer across timeouts, check trigger writes, and stop the session after repeated timeouts or invalid frames.
+- Close the Windows COM handle after a failed port setup, filter LPT devices, and request exclusive POSIX access with `TIOCEXCL`.
+- Wake the reader thread promptly on disconnect, enforce a per-frame serial timeout, and show `Connected` after the port opens.
+- Default the CSV path to the Documents folder, write a UTF-8 BOM on new logs, and keep appended rows from running together.
+- Build against wxWidgets 3.2 and 3.4 with imported CMake targets, bundle the macOS `.icns` icon, and enable the Windows icon resource.
+- Store settings under the user config directory (`~/.config/Protek506Logger/` on Linux).
+- Replace pipe-delimited reader events with a typed reading event, share one clock sample for date and time, and add unit tests plus GitHub Actions CI.
+
 Version 1.5.3
 
 - Fixed MSVC build error (C2445) in MainFrame.cpp: the ternary expression assigning the live display value was ambiguous between `const char[5]` and `const wxString`. Resolved by wrapping the fallback literal in `wxString("----")`.

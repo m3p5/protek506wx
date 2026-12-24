@@ -5,31 +5,69 @@
 //      1200 baud, 7 data bits, 2 stop bits, no parity
 // ============================================================
 #include "SerialPort.h"
+
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
 #include <sstream>
 
-// ----------------------------------------------------------------
+namespace {
+
+std::string TrimCopy(std::string s)
+{
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+        s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t'))
+        ++i;
+    return s.substr(i);
+}
+
+std::string ReadFileTrim(const std::string& path)
+{
+    std::ifstream f(path);
+    if (!f) return "";
+    std::string line;
+    std::getline(f, line);
+    return TrimCopy(line);
+}
+
+int RemainingMs(const std::chrono::steady_clock::time_point& deadline)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return 0;
+    return static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+}
+
+} // namespace
+
 #ifdef _WIN32
 // ========================= WINDOWS ==============================
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <setupapi.h>
 #include <devguid.h>
-#include <regstr.h>
 #pragma comment(lib, "setupapi.lib")
 
-SerialPort::SerialPort() : m_handle(INVALID_HANDLE_VALUE), m_open(false) {}
+SerialPort::SerialPort()
+    : m_timeoutMs(1000)
+    , m_handle(INVALID_HANDLE_VALUE)
+    , m_open(false)
+    , m_timedOut(false)
+    , m_interrupted(false)
+{
+}
 
 SerialPort::~SerialPort() { Close(); }
 
-// ---------- enumerate COM ports via SetupAPI ----------
 std::vector<PortInfo> SerialPort::ListPorts()
 {
     std::vector<PortInfo> result;
 
     HDEVINFO hDevInfo = SetupDiGetClassDevs(
-        &GUID_DEVCLASS_PORTS, nullptr, nullptr,
-        DIGCF_PRESENT);
+        &GUID_DEVCLASS_PORTS, nullptr, nullptr, DIGCF_PRESENT);
     if (hDevInfo == INVALID_HANDLE_VALUE)
         return result;
 
@@ -43,12 +81,9 @@ std::vector<PortInfo> SerialPort::ListPorts()
         char mfg[256] = {};
 
         SetupDiGetDeviceRegistryPropertyA(hDevInfo, &devInfoData,
-            SPDRP_FRIENDLYNAME, nullptr,
-            (PBYTE)desc, sizeof(desc), nullptr);
-
+            SPDRP_FRIENDLYNAME, nullptr, (PBYTE)desc, sizeof(desc), nullptr);
         SetupDiGetDeviceRegistryPropertyA(hDevInfo, &devInfoData,
-            SPDRP_MFG, nullptr,
-            (PBYTE)mfg, sizeof(mfg), nullptr);
+            SPDRP_MFG, nullptr, (PBYTE)mfg, sizeof(mfg), nullptr);
 
         HKEY hKey = SetupDiOpenDevRegKey(hDevInfo, &devInfoData,
             DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
@@ -60,7 +95,9 @@ std::vector<PortInfo> SerialPort::ListPorts()
             RegCloseKey(hKey);
         }
 
-        if (portName[0] != '\0')
+        // GUID_DEVCLASS_PORTS also enumerates LPT devices.
+        if (portName[0] != '\0' &&
+            (strncmp(portName, "COM", 3) == 0 || strncmp(portName, "com", 3) == 0))
         {
             PortInfo pi;
             pi.device = portName;
@@ -80,6 +117,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                       int dataBits, int stopBits, char parity, int timeoutMs)
 {
     Close();
+    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 1000;
 
     std::string path = "\\\\.\\" + device;
     m_handle = CreateFileA(path.c_str(),
@@ -98,7 +136,8 @@ bool SerialPort::Open(const std::string& device, int baudRate,
     if (!GetCommState(m_handle, &dcb))
     {
         SetError("GetCommState failed");
-        Close(); return false;
+        Close();
+        return false;
     }
 
     dcb.BaudRate = baudRate;
@@ -108,40 +147,67 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                    (parity == 'O') ? ODDPARITY : NOPARITY;
     dcb.fParity  = (parity != 'N') ? TRUE : FALSE;
     dcb.fBinary  = TRUE;
+    dcb.fOutxCtsFlow = FALSE;
+    dcb.fOutxDsrFlow = FALSE;
+    dcb.fDtrControl  = DTR_CONTROL_ENABLE;
+    dcb.fRtsControl  = RTS_CONTROL_ENABLE;
 
     if (!SetCommState(m_handle, &dcb))
     {
         SetError("SetCommState failed");
-        Close(); return false;
+        Close();
+        return false;
     }
 
+    // Short slice timeouts: ReadLine() enforces the overall frame deadline
+    // itself so a slow byte cannot reset a fresh 1 s wait on every character.
     COMMTIMEOUTS ct = {};
-    ct.ReadIntervalTimeout = MAXDWORD;
-    ct.ReadTotalTimeoutMultiplier = MAXDWORD;
-    ct.ReadTotalTimeoutConstant = static_cast<DWORD>(timeoutMs);
+    ct.ReadIntervalTimeout         = 50;
+    ct.ReadTotalTimeoutMultiplier  = 0;
+    ct.ReadTotalTimeoutConstant    = 50;
     ct.WriteTotalTimeoutMultiplier = 0;
-    ct.WriteTotalTimeoutConstant = timeoutMs;
-    SetCommTimeouts(m_handle, &ct);
+    ct.WriteTotalTimeoutConstant   = timeoutMs > 0 ? timeoutMs : 1000;
+    if (!SetCommTimeouts(m_handle, &ct))
+    {
+        SetError("SetCommTimeouts failed");
+        Close();
+        return false;
+    }
 
+    PurgeComm(m_handle, PURGE_RXCLEAR | PURGE_TXCLEAR);
     m_open = true;
+    ResetIoState();
     return true;
 }
 
 void SerialPort::Close()
 {
-    if (m_open && m_handle != INVALID_HANDLE_VALUE)
-        CloseHandle(m_handle);
-    m_handle = INVALID_HANDLE_VALUE;
+    // Close whenever the handle is valid.  A failed GetCommState/SetCommState
+    // used to leak the handle because m_open was still false.
+    if (m_handle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(static_cast<HANDLE>(m_handle));
+        m_handle = INVALID_HANDLE_VALUE;
+    }
     m_open = false;
+    m_rxBuffer.clear();
 }
 
 bool SerialPort::IsOpen() const { return m_open; }
+
+void SerialPort::Interrupt()
+{
+    m_interrupted = true;
+    if (m_handle != INVALID_HANDLE_VALUE)
+        CancelIoEx(static_cast<HANDLE>(m_handle), nullptr);
+}
 
 int SerialPort::Write(const uint8_t* data, int len)
 {
     if (!m_open) return -1;
     DWORD written = 0;
-    if (!WriteFile(m_handle, data, static_cast<DWORD>(len), &written, nullptr))
+    if (!WriteFile(static_cast<HANDLE>(m_handle), data, static_cast<DWORD>(len),
+                   &written, nullptr))
     {
         SetError("WriteFile failed");
         return -1;
@@ -158,8 +224,15 @@ int SerialPort::Read(uint8_t* buf, int maxLen)
 {
     if (!m_open) return -1;
     DWORD got = 0;
-    if (!ReadFile(m_handle, buf, static_cast<DWORD>(maxLen), &got, nullptr))
+    if (!ReadFile(static_cast<HANDLE>(m_handle), buf, static_cast<DWORD>(maxLen),
+                  &got, nullptr))
     {
+        const DWORD err = GetLastError();
+        if (err == ERROR_OPERATION_ABORTED)
+        {
+            m_interrupted = true;
+            return 0;
+        }
         SetError("ReadFile failed");
         return -1;
     }
@@ -168,84 +241,178 @@ int SerialPort::Read(uint8_t* buf, int maxLen)
 
 std::string SerialPort::ReadLine(uint8_t terminator, int maxBytes)
 {
-    m_lastError.clear();
-    std::string line;
-    line.reserve(32);
-    uint8_t ch;
-    while (static_cast<int>(line.size()) < maxBytes)
+    ResetIoState();
+    if (!m_open)
     {
-        int n = Read(&ch, 1);
-        if (n < 0) return line;
-        if (n == 0) break;
-        if (ch == terminator) break;
-        line += static_cast<char>(ch);
+        SetError("port is not open");
+        return "";
     }
-    return line;
+
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(m_timeoutMs);
+
+    while (static_cast<int>(m_rxBuffer.size()) < maxBytes)
+    {
+        const size_t termPos = m_rxBuffer.find(static_cast<char>(terminator));
+        if (termPos != std::string::npos)
+        {
+            std::string line = m_rxBuffer.substr(0, termPos);
+            m_rxBuffer.erase(0, termPos + 1);
+            return line;
+        }
+
+        if (m_interrupted)
+            return "";
+
+        if (RemainingMs(deadline) <= 0)
+        {
+            m_timedOut = true;
+            return "";
+        }
+
+        uint8_t ch = 0;
+        int n = Read(&ch, 1);
+        if (n < 0)
+            return "";
+        if (n == 0)
+            continue;
+        m_rxBuffer.push_back(static_cast<char>(ch));
+    }
+
+    SetError("serial frame exceeded maximum length");
+    m_rxBuffer.clear();
+    return "";
 }
 
-void SerialPort::SetError(const std::string& msg)
+void SerialPort::SetError(const std::string& msg) { m_lastError = msg; }
+
+void SerialPort::ResetIoState()
 {
-    m_lastError = msg;
+    m_lastError.clear();
+    m_timedOut = false;
+    m_interrupted = false;
 }
 
-// ================================================================
 #else
 // ========================= POSIX (macOS / Linux) ================
-#include <fcntl.h>
-#include <unistd.h>
-#include <termios.h>
-#include <sys/select.h>
-#include <errno.h>
-#include <string.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
 
 #ifdef __APPLE__
-#include <sys/param.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/serial/IOSerialKeys.h>
-#include <CoreFoundation/CoreFoundation.h>
+#include <sys/param.h>
 #endif
 
-SerialPort::SerialPort() : m_fd(-1), m_timeoutMs(1000), m_open(false) {}
+#ifndef TIOCEXCL
+#define TIOCEXCL 0x540C
+#endif
+
+SerialPort::SerialPort()
+    : m_timeoutMs(1000)
+    , m_fd(-1)
+    , m_wakeRd(-1)
+    , m_wakeWr(-1)
+    , m_open(false)
+    , m_timedOut(false)
+    , m_interrupted(false)
+{
+}
+
 SerialPort::~SerialPort() { Close(); }
 
-// ---------- POSIX port enumeration ----------
+static bool LinuxSerialPresent(const std::string& name)
+{
+    if (name.rfind("ttyS", 0) != 0)
+        return true;
+
+    // type 0 = PORT_UNKNOWN: the kernel created a placeholder node with no UART.
+    const std::string typePath = std::string("/sys/class/tty/") + name + "/type";
+    const std::string type = ReadFileTrim(typePath);
+    if (type.empty())
+        return false;
+    return type != "0";
+}
+
+static void FillLinuxUsbIds(const std::string& name, PortInfo& pi)
+{
+    const std::string base = std::string("/sys/class/tty/") + name + "/device";
+    const char* productRels[] = { "/../product", "/../../product", "/../../../product", nullptr };
+    const char* mfgRels[]     = { "/../manufacturer", "/../../manufacturer", "/../../../manufacturer", nullptr };
+
+    for (int i = 0; productRels[i]; ++i)
+    {
+        std::string product = ReadFileTrim(base + productRels[i]);
+        if (!product.empty())
+        {
+            pi.description = product;
+            break;
+        }
+    }
+    for (int i = 0; mfgRels[i]; ++i)
+    {
+        std::string mfg = ReadFileTrim(base + mfgRels[i]);
+        if (!mfg.empty())
+        {
+            pi.manufacturer = mfg;
+            break;
+        }
+    }
+    if (pi.description.empty())
+        pi.description = name;
+}
+
 std::vector<PortInfo> SerialPort::ListPorts()
 {
     std::vector<PortInfo> result;
 
 #ifdef __APPLE__
-    // Use IOKit to find serial ports on macOS
-    CFMutableDictionaryRef matchDict =
-        IOServiceMatching(kIOSerialBSDServiceValue);
+    CFMutableDictionaryRef matchDict = IOServiceMatching(kIOSerialBSDServiceValue);
     if (!matchDict) return result;
 
-    CFDictionarySetValue(matchDict,
-        CFSTR(kIOSerialBSDTypeKey),
-        CFSTR(kIOSerialBSDAllTypes));
+    CFDictionarySetValue(matchDict, CFSTR(kIOSerialBSDTypeKey), CFSTR(kIOSerialBSDAllTypes));
 
     io_iterator_t iter = 0;
-    kern_return_t kr = IOServiceGetMatchingServices(
-        kIOMainPortDefault, matchDict, &iter);
+    kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, matchDict, &iter);
     if (kr != KERN_SUCCESS) return result;
 
     io_object_t obj;
     while ((obj = IOIteratorNext(iter)) != 0)
     {
         auto getCFStr = [&](CFStringRef key) -> std::string {
-            CFTypeRef val = IORegistryEntryCreateCFProperty(
-                obj, key, kCFAllocatorDefault, 0);
+            CFTypeRef val = IORegistryEntryCreateCFProperty(obj, key, kCFAllocatorDefault, 0);
+            if (!val)
+            {
+                // Walk parents for USB product / vendor strings.
+                io_registry_entry_t parent = 0;
+                if (IORegistryEntryGetParentEntry(obj, kIOServicePlane, &parent) == KERN_SUCCESS)
+                {
+                    val = IORegistryEntrySearchCFProperty(
+                        parent, kIOServicePlane, key,
+                        kCFAllocatorDefault,
+                        kIORegistryIterateRecursively | kIORegistryIterateParents);
+                    IOObjectRelease(parent);
+                }
+            }
             if (!val) return "";
             char buf[512] = {};
-            CFStringGetCString((CFStringRef)val, buf, sizeof(buf),
-                               kCFStringEncodingUTF8);
+            if (CFGetTypeID(val) == CFStringGetTypeID())
+                CFStringGetCString((CFStringRef)val, buf, sizeof(buf), kCFStringEncodingUTF8);
             CFRelease(val);
             return buf;
         };
 
         PortInfo pi;
-        pi.device       = getCFStr(CFSTR(kIOCalloutDeviceKey));
-        pi.description  = getCFStr(CFSTR(kIOTTYDeviceKey));
+        pi.device = getCFStr(CFSTR(kIOCalloutDeviceKey));
+        pi.description = getCFStr(CFSTR("USB Product Name"));
+        if (pi.description.empty())
+            pi.description = getCFStr(CFSTR(kIOTTYDeviceKey));
         pi.manufacturer = getCFStr(CFSTR("USB Vendor Name"));
         if (!pi.device.empty())
             result.push_back(pi);
@@ -255,7 +422,6 @@ std::vector<PortInfo> SerialPort::ListPorts()
     IOObjectRelease(iter);
 
 #else
-    // Linux: scan /dev for ttyUSB*, ttyACM*, ttyS*
     static const char* prefixes[] = { "ttyUSB", "ttyACM", "ttyS", nullptr };
     DIR* dir = opendir("/dev");
     if (!dir) return result;
@@ -266,39 +432,15 @@ std::vector<PortInfo> SerialPort::ListPorts()
         std::string name = ent->d_name;
         for (int i = 0; prefixes[i]; ++i)
         {
-            if (name.substr(0, strlen(prefixes[i])) == prefixes[i])
+            const size_t plen = std::strlen(prefixes[i]);
+            if (name.size() > plen && name.compare(0, plen, prefixes[i]) == 0)
             {
-                PortInfo pi;
-                pi.device       = std::string("/dev/") + name;
-                pi.description  = name;
-                pi.manufacturer = "";
+                if (!LinuxSerialPresent(name))
+                    break;
 
-                // Try to read manufacturer from sysfs
-                // e.g. /sys/class/tty/ttyUSB0/device/../manufacturer
-                std::string sysPath =
-                    std::string("/sys/class/tty/") + name +
-                    "/device/../manufacturer";
-                FILE* f = fopen(sysPath.c_str(), "r");
-                if (!f)
-                {
-                    sysPath = std::string("/sys/class/tty/") + name +
-                              "/device/../../manufacturer";
-                    f = fopen(sysPath.c_str(), "r");
-                }
-                if (f)
-                {
-                    char buf[256] = {};
-                    if (fgets(buf, sizeof(buf), f))
-                    {
-                        pi.manufacturer = buf;
-                        // strip trailing newline
-                        while (!pi.manufacturer.empty() &&
-                               (pi.manufacturer.back() == '\n' ||
-                                pi.manufacturer.back() == '\r'))
-                            pi.manufacturer.pop_back();
-                    }
-                    fclose(f);
-                }
+                PortInfo pi;
+                pi.device = std::string("/dev/") + name;
+                FillLinuxUsbIds(name, pi);
                 result.push_back(pi);
                 break;
             }
@@ -332,7 +474,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                       int dataBits, int stopBits, char parity, int timeoutMs)
 {
     Close();
-    m_timeoutMs = timeoutMs;    // fix #7: store for use in ReadLine()
+    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 1000;
 
     m_fd = ::open(device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (m_fd < 0)
@@ -341,7 +483,13 @@ bool SerialPort::Open(const std::string& device, int baudRate,
         return false;
     }
 
-    // Switch to blocking mode; timing is handled by select() in ReadLine
+    if (::ioctl(m_fd, TIOCEXCL) != 0)
+    {
+        SetError(std::string("TIOCEXCL failed: ") + strerror(errno));
+        Close();
+        return false;
+    }
+
     int flags = fcntl(m_fd, F_GETFL, 0);
     fcntl(m_fd, F_SETFL, flags & ~O_NONBLOCK);
 
@@ -349,7 +497,8 @@ bool SerialPort::Open(const std::string& device, int baudRate,
     if (tcgetattr(m_fd, &tty) != 0)
     {
         SetError(std::string("tcgetattr failed: ") + strerror(errno));
-        Close(); return false;
+        Close();
+        return false;
     }
 
     speed_t spd = BaudToSpeed(baudRate);
@@ -357,8 +506,6 @@ bool SerialPort::Open(const std::string& device, int baudRate,
     cfsetospeed(&tty, spd);
 
     tty.c_cflag |= (CLOCAL | CREAD);
-
-    // Data bits
     tty.c_cflag &= ~CSIZE;
     switch (dataBits)
     {
@@ -368,13 +515,9 @@ bool SerialPort::Open(const std::string& device, int baudRate,
         default:tty.c_cflag |= CS8; break;
     }
 
-    // Stop bits
-    if (stopBits == 2)
-        tty.c_cflag |= CSTOPB;
-    else
-        tty.c_cflag &= ~CSTOPB;
+    if (stopBits == 2) tty.c_cflag |= CSTOPB;
+    else               tty.c_cflag &= ~CSTOPB;
 
-    // Parity
     if (parity == 'E')
     {
         tty.c_cflag |= PARENB;
@@ -393,27 +536,37 @@ bool SerialPort::Open(const std::string& device, int baudRate,
         tty.c_iflag &= ~INPCK;
     }
 
-    // Raw mode — no canonical processing, no signals, no software flow
     tty.c_lflag &= ~(ICANON | ECHO | ECHOE | ISIG);
     tty.c_iflag &= ~(IXON | IXOFF | IXANY);
     tty.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL);
     tty.c_oflag &= ~OPOST;
+    tty.c_cflag &= ~CRTSCTS;
 
-    // fix #7: VMIN=0 VTIME=0 → fully non-blocking reads.
-    // All timeout logic is handled by select() in ReadLine() so that:
-    //  (a) the full inter-character gap at 1200 baud is tolerated, and
-    //  (b) the overall line timeout still applies if the meter is silent.
     tty.c_cc[VMIN]  = 0;
     tty.c_cc[VTIME] = 0;
 
     if (tcsetattr(m_fd, TCSANOW, &tty) != 0)
     {
         SetError(std::string("tcsetattr failed: ") + strerror(errno));
-        Close(); return false;
+        Close();
+        return false;
     }
+
+    int pipefd[2] = { -1, -1 };
+    if (::pipe(pipefd) != 0)
+    {
+        SetError(std::string("pipe() failed: ") + strerror(errno));
+        Close();
+        return false;
+    }
+    m_wakeRd = pipefd[0];
+    m_wakeWr = pipefd[1];
+    fcntl(m_wakeRd, F_SETFL, O_NONBLOCK);
+    fcntl(m_wakeWr, F_SETFL, O_NONBLOCK);
 
     tcflush(m_fd, TCIOFLUSH);
     m_open = true;
+    ResetIoState();
     return true;
 }
 
@@ -421,54 +574,27 @@ void SerialPort::Close()
 {
     if (m_fd >= 0)
     {
+        ::ioctl(m_fd, TIOCNXCL);
         ::close(m_fd);
         m_fd = -1;
     }
+    if (m_wakeRd >= 0) { ::close(m_wakeRd); m_wakeRd = -1; }
+    if (m_wakeWr >= 0) { ::close(m_wakeWr); m_wakeWr = -1; }
     m_open = false;
+    m_rxBuffer.clear();
 }
 
-std::string SerialPort::ReadLine(uint8_t terminator, int maxBytes)
+bool SerialPort::IsOpen() const { return m_open; }
+
+void SerialPort::Interrupt()
 {
-    m_lastError.clear();
-
-    std::string line;
-    line.reserve(32);
-
-    uint8_t ch;
-    while (static_cast<int>(line.size()) < maxBytes)
+    m_interrupted = true;
+    if (m_wakeWr >= 0)
     {
-        fd_set rdset;
-        FD_ZERO(&rdset);
-        FD_SET(m_fd, &rdset);
-
-        struct timeval tv;
-        tv.tv_sec  = m_timeoutMs / 1000;
-        tv.tv_usec = (m_timeoutMs % 1000) * 1000;
-
-        int ready = ::select(m_fd + 1, &rdset, nullptr, nullptr, &tv);
-        if (ready < 0)
-        {
-            if (errno == EINTR) continue;
-            SetError(std::string("select() failed: ") + strerror(errno));
-            return line;
-        }
-        if (ready == 0)
-        {
-            return line;  // timeout
-        }
-
-        ssize_t n = ::read(m_fd, &ch, 1);
-        if (n < 0)
-        {
-            SetError(std::string("read() failed: ") + strerror(errno));
-            return line;
-        }
-        if (n == 0) break;
-
-        if (ch == terminator) break;
-        line += static_cast<char>(ch);
+        const char b = 1;
+        const ssize_t n = ::write(m_wakeWr, &b, 1);
+        (void)n;
     }
-    return line;
 }
 
 int SerialPort::Write(const uint8_t* data, int len)
@@ -481,7 +607,6 @@ int SerialPort::Write(const uint8_t* data, int len)
         SetError(std::string("write() failed: ") + strerror(errno));
         return -1;
     }
-
     return static_cast<int>(n);
 }
 
@@ -490,9 +615,127 @@ int SerialPort::WriteByte(uint8_t b)
     return Write(&b, 1);
 }
 
-void SerialPort::SetError(const std::string& msg)
+int SerialPort::Read(uint8_t* buf, int maxLen)
 {
-    m_lastError = msg;
+    if (!m_open || m_fd < 0) return -1;
+    ssize_t n = ::read(m_fd, buf, static_cast<size_t>(maxLen));
+    if (n < 0)
+    {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            return 0;
+        SetError(std::string("read() failed: ") + strerror(errno));
+        return -1;
+    }
+    if (n == 0)
+    {
+        SetError("serial device disconnected");
+        return -1;
+    }
+    return static_cast<int>(n);
+}
+
+std::string SerialPort::ReadLine(uint8_t terminator, int maxBytes)
+{
+    ResetIoState();
+    if (!m_open || m_fd < 0)
+    {
+        SetError("port is not open");
+        return "";
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(m_timeoutMs);
+
+    while (static_cast<int>(m_rxBuffer.size()) < maxBytes)
+    {
+        const size_t termPos = m_rxBuffer.find(static_cast<char>(terminator));
+        if (termPos != std::string::npos)
+        {
+            std::string line = m_rxBuffer.substr(0, termPos);
+            m_rxBuffer.erase(0, termPos + 1);
+            // Drop a trailing LF if a USB adapter expanded CR.
+            if (!line.empty() && line.back() == '\n')
+                line.pop_back();
+            return line;
+        }
+
+        const int remain = RemainingMs(deadline);
+        if (remain <= 0)
+        {
+            m_timedOut = true;
+            return "";
+        }
+
+        struct pollfd fds[2];
+        fds[0].fd = m_fd;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        fds[1].fd = m_wakeRd;
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+
+        int ready = ::poll(fds, (m_wakeRd >= 0) ? 2 : 1, remain);
+        if (ready < 0)
+        {
+            if (errno == EINTR) continue;
+            SetError(std::string("poll() failed: ") + strerror(errno));
+            return "";
+        }
+        if (ready == 0)
+        {
+            m_timedOut = true;
+            return "";
+        }
+
+        if (m_wakeRd >= 0 && (fds[1].revents & POLLIN))
+        {
+            char drain[32];
+            while (::read(m_wakeRd, drain, sizeof(drain)) > 0) {}
+            m_interrupted = true;
+            return "";
+        }
+
+        if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+        {
+            SetError("serial device disconnected");
+            return "";
+        }
+
+        if (fds[0].revents & POLLIN)
+        {
+            uint8_t ch = 0;
+            ssize_t n = ::read(m_fd, &ch, 1);
+            if (n < 0)
+            {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                    continue;
+                SetError(std::string("read() failed: ") + strerror(errno));
+                return "";
+            }
+            if (n == 0)
+            {
+                // USB-serial unplug commonly yields a readable fd and a 0-byte read.
+                SetError("serial device disconnected");
+                return "";
+            }
+            if (ch == '\n' && terminator == '\r')
+                continue;
+            m_rxBuffer.push_back(static_cast<char>(ch));
+        }
+    }
+
+    SetError("serial frame exceeded maximum length");
+    m_rxBuffer.clear();
+    return "";
+}
+
+void SerialPort::SetError(const std::string& msg) { m_lastError = msg; }
+
+void SerialPort::ResetIoState()
+{
+    m_lastError.clear();
+    m_timedOut = false;
+    m_interrupted = false;
 }
 
 #endif // _WIN32

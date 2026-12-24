@@ -5,7 +5,7 @@ from the **Protek 506 Digital Multimeter** via its RS-232C serial interface.
 
 ![Protek 506](./References/protek_506.jpg)
 
-Built with **C++ 17** and **wxWidgets 3.2+**.
+Built with **C++ 17** and **wxWidgets 3.2+** (including 3.4).
 
 ---
 
@@ -28,7 +28,7 @@ Built with **C++ 17** and **wxWidgets 3.2+**.
 
 ## Current Release
 
-- Version 1.5.3
+- Version 1.6.0
 
 ---
 
@@ -57,7 +57,12 @@ date,time,mode,reading,units,raw
 ```
 
 The log file is opened in **append** mode; the header row is written
-only when the file is new or empty.
+only when the file is new or empty.  New files start with a UTF-8 BOM
+so spreadsheet programs display `°` and `Ω` correctly.  The default
+path is `Protek-506-log.csv` in the user's Documents folder.
+
+Settings are stored in `Protek506Logger.ini` under the platform config
+directory (`~/.config/Protek506Logger/` on Linux).
 
 ---
 
@@ -71,20 +76,26 @@ protek506wx/
 ├── README.md               # This file
 ├── References/
 │   ├── Protek_506_Manual.pdf       # Manual for Protek 506 DMM
-│   ├── protek_506.jpg              # Picture of a Protek 506
-│   ├── Protek506Logger-Linux.png   # Screenshot of the application on Linux
-│   └── Protek506Logger-macOS.png   # Screenshot of the application on macOS
+│   └── protek_506.jpg              # Picture of a Protek 506
 ├── resources/
-│   ├── protek506.ico       # Application icon
-│   └── win32.rc            # Windows resource file
-└── src/
-    ├── App.h / App.cpp         # wxApp entry point
-    ├── MainFrame.h / .cpp      # Main application window
-    ├── ReaderThread.h / .cpp   # Background serial-polling thread
-    ├── DmmParser.h / .cpp      # Parses Protek 506 ASCII data format
-    ├── CsvLogger.h / .cpp      # CSV file writer
-    ├── Events.h.               # Events header
-    └── SerialPort.h / .cpp     # Cross-platform RS-232 wrapper
+│   ├── protek506.ico       # Windows application icon
+│   ├── protek506.icns      # macOS application icon
+│   └── win32.rc.in         # Windows resource template
+├── screenshots/
+│   ├── Protek506Logger-Linux.png
+│   └── Protek506Logger-macOS.png
+├── src/
+│   ├── App.h / App.cpp         # wxApp entry point
+│   ├── MainFrame.h / .cpp      # Main application window
+│   ├── ReaderThread.h / .cpp   # Background serial-polling thread
+│   ├── DmmParser.h / .cpp      # Parses Protek 506 ASCII data format
+│   ├── CsvLogger.h / .cpp      # CSV file writer
+│   ├── StatsModel.h / .cpp     # MAX/AVG/MIN accumulation
+│   ├── Timestamp.h / .cpp      # Single-clock date/time stamps
+│   ├── Events.h                # Typed reader-thread events
+│   └── SerialPort.h / .cpp     # Cross-platform RS-232 wrapper
+└── tests/
+    └── test_main.cpp           # Parser, CSV, and stats unit tests
 ```
 
 ---
@@ -94,7 +105,7 @@ protek506wx/
 | Dependency   | Version | Notes                         |
 |--------------|---------|-------------------------------|
 | CMake        | ≥ 3.16  | Build system                  |
-| wxWidgets    | ≥ 3.2   | GUI framework                 |
+| wxWidgets    | ≥ 3.2   | GUI framework (3.2 and 3.4)   |
 | C++ compiler | C++17   | GCC 9+, Clang 10+, MSVC 2019+ |
 
 No external serial library is required — the app uses native OS APIs
@@ -115,11 +126,15 @@ mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(sysctl -n hw.logicalcpu)
 
+# Run unit tests
+ctest --output-on-failure
+
 # Run
 open Protek506Logger.app
-# or
-./Protek506Logger
 ```
+
+The default macOS deployment target is **15.0**. Override it with
+`-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` (or another version) if needed.
 
 > If Xcode command-line tools are installed but you prefer a Makefile build,
 > add `-G "Unix Makefiles"` to the cmake invocation.
@@ -145,6 +160,7 @@ sudo apt-get install -y cmake build-essential \
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
+ctest --output-on-failure
 ./Protek506Logger
 ```
 
@@ -190,22 +206,21 @@ cmake --build . --config Release
 cmake --install . --prefix C:\wx32
 ```
 
-Then set the environment variable:
+Then point CMake at that install, for example:
 
 ```cmd
-set wxWidgets_ROOT_DIR=C:\wx32
+cmake -B build -DwxWidgets_ROOT_DIR=C:\wx32 -DwxWidgets_LIB_DIR=C:\wx32\lib\vc_x64_lib
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+build\Release\Protek506Logger.exe
 ```
 
-#### Building Protek506Logger
+If you use vcpkg:
 
 ```cmd
-mkdir build
-cmake -B build `
-    -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake `
-    -DVCPKG_TARGET_TRIPLET=x64-windows `
-    -DCMAKE_BUILD_TYPE=Release
+vcpkg install wxwidgets:x64-windows
+cmake -B build -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows
 cmake --build build --config Release
-build\Release\Protek506Logger.exe
 ```
 
 Or with MSYS2 / MinGW:
