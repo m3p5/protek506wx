@@ -81,6 +81,7 @@ MainFrame::MainFrame(const wxString& title)
     Bind(EVT_DMM_READING, &MainFrame::OnDmmReading, this);
     Bind(EVT_DMM_ERROR, &MainFrame::OnDmmError, this);
     Bind(EVT_DMM_CONNECTED, &MainFrame::OnDmmConnected, this);
+    Bind(EVT_DMM_STATUS, &MainFrame::OnDmmStatus, this);
     SetMinSize(wxSize(720, 560));
     Centre();
     m_timer.Start(TIMER_MS);
@@ -504,6 +505,12 @@ void MainFrame::OnDmmReading(DmmReadingEvent& evt)
     AppendLogRow(date, time, mode, value, units, rawLine);
     ++m_readingCount;
     UpdateStatusBar();
+}
+
+void MainFrame::OnDmmStatus(wxCommandEvent& evt)
+{
+    if (m_connected)
+        m_statusBar->SetStatusText(evt.GetString(), 1);
 }
 
 void MainFrame::OnDmmError(wxCommandEvent& evt)

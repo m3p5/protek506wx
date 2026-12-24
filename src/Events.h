@@ -31,3 +31,4 @@ public:
 wxDECLARE_EVENT(EVT_DMM_READING, DmmReadingEvent);
 wxDECLARE_EVENT(EVT_DMM_ERROR, wxCommandEvent);
 wxDECLARE_EVENT(EVT_DMM_CONNECTED, wxCommandEvent);
+wxDECLARE_EVENT(EVT_DMM_STATUS, wxCommandEvent);

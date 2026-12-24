@@ -43,4 +43,5 @@ private:
     void PostReading(const DmmReading& r);
     void PostError(const wxString& msg);
     void PostConnected();
+    void PostStatus(const wxString& msg);
 };

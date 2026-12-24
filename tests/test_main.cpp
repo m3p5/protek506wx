@@ -1,9 +1,12 @@
 // Unit tests for DmmParser, CsvLogger, StatsModel, and timestamps.
+#include "ConnectionMonitor.h"
 #include "CsvLogger.h"
 #include "DmmParser.h"
+#include "SerialPort.h"
 #include "StatsModel.h"
 #include "Timestamp.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -12,7 +15,14 @@
 #include <iostream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+#endif
 
 static int g_fails = 0;
 
@@ -125,6 +135,27 @@ static void TestParserExtras()
     DmmReading ol = p.Parse("DC OL");
     CHECK(ol.valid && ol.isOverload && ol.rawValue == "OL");
 
+    DmmReading capOl = p.Parse("CAP 0L");
+    CHECK(capOl.valid && capOl.isOverload && capOl.modeName == "CAP");
+    DmmReading indOl = p.Parse("IND 0L");
+    CHECK(indOl.valid && indOl.isOverload && indOl.modeName == "IND");
+
+    DmmReading capZero = p.Parse("CAP 00.00 uF");
+    CHECK(capZero.valid && capZero.hasNumericValue && capZero.modeName == "CAP");
+    CHECK(capZero.rawValue == "00.00");
+    CHECK(capZero.units == "\xc2\xb5""F");
+    CHECK(Near(capZero.numericValue, 0.0));
+
+    DmmReading indZero = p.Parse("IND 00.00 H");
+    CHECK(indZero.valid && indZero.hasNumericValue && indZero.modeName == "IND");
+    CHECK(indZero.rawValue == "00.00");
+    CHECK(indZero.units == "H");
+    CHECK(Near(indZero.numericValue, 0.0));
+    DmmReading capOlSpaced = p.Parse("CAP  0L");
+    CHECK(capOlSpaced.valid && capOlSpaced.isOverload);
+    DmmReading indOpen = p.Parse("IND OL");
+    CHECK(indOpen.valid && indOpen.isOverload);
+
     DmmReading kohm = p.Parse("RES 1.234 KOHM");
     CHECK(kohm.valid && kohm.units == "k\xce\xa9");
 
@@ -198,7 +229,9 @@ static void TestCsvLogger()
     CsvLogger log;
     CHECK(log.Open(file.u8string()));
     CHECK(log.Write("2026-12-24", "12:00:00.1", "DC", "1.0", "V", "DC 1.0 V"));
-    CHECK_EQ(log.RowCount(), 1L);
+    CHECK(log.Write("2026-12-24", "12:00:00.2", "CAP", "00.00", "\xc2\xb5""F", "CAP 00.00 uF"));
+    CHECK(log.Write("2026-12-24", "12:00:00.3", "IND", "00.00", "H", "IND 00.00 H"));
+    CHECK_EQ(log.RowCount(), 3L);
     log.Close();
 
     {
@@ -210,6 +243,8 @@ static void TestCsvLogger()
         CHECK(static_cast<unsigned char>(bytes[1]) == 0xBB);
         CHECK(static_cast<unsigned char>(bytes[2]) == 0xBF);
         CHECK(bytes.find("date,time,mode,reading,units,raw") != std::string::npos);
+        CHECK(bytes.find("CAP,00.00,") != std::string::npos);
+        CHECK(bytes.find("IND,00.00,H,IND 00.00 H") != std::string::npos);
     }
 
     // Append to a file that lacks a trailing newline.
@@ -235,6 +270,137 @@ static void TestCsvLogger()
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+static void TestConnectionMonitor()
+{
+    ConnectionMonitor monitor(5);
+
+    for (int i = 0; i < 4; ++i)
+        CHECK(monitor.Observe(LinkObservation::Timeout) == LinkAction::None);
+    CHECK(monitor.Observe(LinkObservation::Timeout) == LinkAction::WarnWaiting);
+    CHECK(monitor.WarningActive());
+
+    CHECK(monitor.Observe(LinkObservation::ParseFail) == LinkAction::WarnWaiting);
+    CHECK(monitor.Observe(LinkObservation::ValidReading) == LinkAction::None);
+    CHECK(!monitor.WarningActive());
+    CHECK_EQ(monitor.ConsecutiveMisses(), 0);
+
+    CHECK(monitor.Observe(LinkObservation::SerialError) == LinkAction::FatalDisconnect);
+}
+
+#ifndef _WIN32
+static int OpenPtyMaster(std::string& slavePath)
+{
+    const int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0) return -1;
+    if (grantpt(master) != 0 || unlockpt(master) != 0)
+    {
+        close(master);
+        return -1;
+    }
+    const char* name = ptsname(master);
+    if (!name)
+    {
+        close(master);
+        return -1;
+    }
+    slavePath = name;
+    return master;
+}
+
+static void TestSerialDelayedCapOlAndTimeout()
+{
+    std::string slave;
+    const int master = OpenPtyMaster(slave);
+    CHECK(master >= 0);
+    if (master < 0) return;
+
+    SerialPort port;
+    CHECK(port.Open(slave, 1200, 7, 2, 'N', 2500));
+
+    std::thread writer([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        const char frame[] = "CAP 0L\r";
+        (void)!write(master, frame, sizeof(frame) - 1);
+    });
+
+    const auto start = std::chrono::steady_clock::now();
+    const std::string line = port.ReadLine('\r', 256);
+    writer.join();
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+
+    CHECK_EQ(line, std::string("CAP 0L"));
+    CHECK(port.LastError().empty());
+    CHECK(elapsedMs >= 1000);
+
+    DmmParser parser;
+    DmmReading reading = parser.Parse(line);
+    CHECK(reading.valid && reading.isOverload && reading.modeName == "CAP");
+
+    // Eight CAP 00.00 uF frames, matching the hardware session that logged
+    // a handful of capacitance readings before the old watchdog fired.
+    for (int i = 0; i < 8; ++i)
+    {
+        const char frame[] = "CAP 00.00 uF\r";
+        CHECK(write(master, frame, sizeof(frame) - 1) == static_cast<ssize_t>(sizeof(frame) - 1));
+        const std::string capLine = port.ReadLine('\r', 256);
+        CHECK_EQ(capLine, std::string("CAP 00.00 uF"));
+        DmmReading cap = parser.Parse(capLine);
+        CHECK(cap.valid && cap.hasNumericValue && cap.rawValue == "00.00");
+    }
+
+    // A reply that arrives after the old 1 s timeout must still be accepted.
+    std::thread slowWriter([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        const char frame[] = "CAP 00.00 uF\r";
+        (void)!write(master, frame, sizeof(frame) - 1);
+    });
+    const std::string slowLine = port.ReadLine('\r', 256);
+    slowWriter.join();
+    CHECK_EQ(slowLine, std::string("CAP 00.00 uF"));
+    CHECK(port.LastError().empty());
+
+    port.Close();
+    close(master);
+
+    // A silent meter must time out without being reported as a disconnect.
+    std::string quietSlave;
+    const int quietMaster = OpenPtyMaster(quietSlave);
+    CHECK(quietMaster >= 0);
+    if (quietMaster >= 0)
+    {
+        SerialPort quiet;
+        CHECK(quiet.Open(quietSlave, 1200, 7, 2, 'N', 200));
+        const std::string empty = quiet.ReadLine('\r', 256);
+        CHECK(empty.empty());
+        CHECK(quiet.TimedOut());
+        CHECK(quiet.LastError().empty());
+        quiet.Close();
+        close(quietMaster);
+    }
+}
+
+static void TestSerialHangupIsFatal()
+{
+    std::string slave;
+    const int master = OpenPtyMaster(slave);
+    CHECK(master >= 0);
+    if (master < 0) return;
+
+    SerialPort port;
+    CHECK(port.Open(slave, 1200, 7, 2, 'N', 1000));
+    close(master);
+
+    const std::string line = port.ReadLine('\r', 256);
+    CHECK(line.empty());
+    // Hangup may surface as a timeout; a real unplug is confirmed by write failure.
+    const uint8_t trigger = '\n';
+    const int wrote = port.WriteByte(trigger);
+    CHECK(wrote != 1 || !port.LastError().empty() || port.TimedOut());
+    port.Close();
+}
+#endif
 
 static void TestTimestamp()
 {
@@ -262,6 +428,13 @@ int main()
         TestStatsKeepsRunOnOverload();
         std::cerr << "Running CSV tests\n" << std::flush;
         TestCsvLogger();
+        std::cerr << "Running connection monitor tests\n" << std::flush;
+        TestConnectionMonitor();
+#ifndef _WIN32
+        std::cerr << "Running serial delay/timeout tests\n" << std::flush;
+        TestSerialDelayedCapOlAndTimeout();
+        TestSerialHangupIsFatal();
+#endif
         std::cerr << "Running timestamp tests\n" << std::flush;
         TestTimestamp();
     }

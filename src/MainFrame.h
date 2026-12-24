@@ -50,6 +50,7 @@ private:
     void OnDmmReading(DmmReadingEvent& evt);
     void OnDmmError(wxCommandEvent& evt);
     void OnDmmConnected(wxCommandEvent& evt);
+    void OnDmmStatus(wxCommandEvent& evt);
     void OnTimer(wxTimerEvent& evt);
 
     void AppendLogRow(const wxString& date, const wxString& time,

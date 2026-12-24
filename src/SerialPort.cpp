@@ -52,7 +52,7 @@ int RemainingMs(const std::chrono::steady_clock::time_point& deadline)
 #pragma comment(lib, "setupapi.lib")
 
 SerialPort::SerialPort()
-    : m_timeoutMs(1000)
+    : m_timeoutMs(6000)
     , m_handle(INVALID_HANDLE_VALUE)
     , m_open(false)
     , m_timedOut(false)
@@ -117,7 +117,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                       int dataBits, int stopBits, char parity, int timeoutMs)
 {
     Close();
-    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 1000;
+    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 6000;
 
     std::string path = "\\\\.\\" + device;
     m_handle = CreateFileA(path.c_str(),
@@ -166,7 +166,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
     ct.ReadTotalTimeoutMultiplier  = 0;
     ct.ReadTotalTimeoutConstant    = 50;
     ct.WriteTotalTimeoutMultiplier = 0;
-    ct.WriteTotalTimeoutConstant   = timeoutMs > 0 ? timeoutMs : 1000;
+    ct.WriteTotalTimeoutConstant   = timeoutMs > 0 ? timeoutMs : 6000;
     if (!SetCommTimeouts(m_handle, &ct))
     {
         SetError("SetCommTimeouts failed");
@@ -315,7 +315,7 @@ void SerialPort::ResetIoState()
 #endif
 
 SerialPort::SerialPort()
-    : m_timeoutMs(1000)
+    : m_timeoutMs(6000)
     , m_fd(-1)
     , m_wakeRd(-1)
     , m_wakeWr(-1)
@@ -474,7 +474,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                       int dataBits, int stopBits, char parity, int timeoutMs)
 {
     Close();
-    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 1000;
+    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 6000;
 
     m_fd = ::open(device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (m_fd < 0)
@@ -628,8 +628,9 @@ int SerialPort::Read(uint8_t* buf, int maxLen)
     }
     if (n == 0)
     {
-        SetError("serial device disconnected");
-        return -1;
+        // VMIN=0 can return 0 without a hangup.  Callers that need a
+        // disconnect decision should use ReadLine(), which checks poll().
+        return 0;
     }
     return static_cast<int>(n);
 }
@@ -695,9 +696,19 @@ std::string SerialPort::ReadLine(uint8_t terminator, int maxBytes)
             return "";
         }
 
-        if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+        if (fds[0].revents & (POLLERR | POLLNVAL))
         {
             SetError("serial device disconnected");
+            return "";
+        }
+
+        // POLLHUP can arrive with a last readable byte still queued.
+        // Drain POLLIN first.  A hangup with no data is treated as a
+        // timeout: some macOS USB-serial drivers report POLLHUP spuriously,
+        // and a real unplug is caught on the next write() or POLLERR.
+        if ((fds[0].revents & POLLHUP) && !(fds[0].revents & POLLIN))
+        {
+            m_timedOut = true;
             return "";
         }
 
@@ -714,9 +725,25 @@ std::string SerialPort::ReadLine(uint8_t terminator, int maxBytes)
             }
             if (n == 0)
             {
-                // USB-serial unplug commonly yields a readable fd and a 0-byte read.
-                SetError("serial device disconnected");
-                return "";
+                // VMIN=0/VTIME=0 makes read() return 0 when no byte is ready.
+                // That is not a disconnect by itself.  Only treat hangup/error
+                // as a lost device; otherwise keep waiting until the deadline.
+                struct pollfd check;
+                check.fd = m_fd;
+                check.events = POLLIN | POLLERR | POLLHUP;
+                check.revents = 0;
+                const int pr = ::poll(&check, 1, 0);
+                if (pr > 0 && (check.revents & (POLLERR | POLLNVAL)))
+                {
+                    SetError("serial device disconnected");
+                    return "";
+                }
+                if (pr > 0 && (check.revents & POLLHUP))
+                {
+                    m_timedOut = true;
+                    return "";
+                }
+                continue;
             }
             if (ch == '\n' && terminator == '\r')
                 continue;

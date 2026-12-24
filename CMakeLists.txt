@@ -58,6 +58,7 @@ set(CORE_SOURCES
     src/StatsModel.cpp
     src/Timestamp.cpp
     src/SerialPort.cpp
+    src/ConnectionMonitor.cpp
 )
 
 set(APP_SOURCES
@@ -140,6 +141,8 @@ if(PROTEK_BUILD_TESTS)
         src/CsvLogger.cpp
         src/StatsModel.cpp
         src/Timestamp.cpp
+        src/ConnectionMonitor.cpp
+        src/SerialPort.cpp
     )
     target_include_directories(Protek506Tests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
     if(MSVC)
@@ -147,6 +150,13 @@ if(PROTEK_BUILD_TESTS)
         target_compile_definitions(Protek506Tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(Protek506Tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(WIN32)
+        target_link_libraries(Protek506Tests PRIVATE setupapi)
+    elseif(APPLE)
+        find_library(IOKIT_LIB IOKit)
+        find_library(COREFOUND_LIB CoreFoundation)
+        target_link_libraries(Protek506Tests PRIVATE ${IOKIT_LIB} ${COREFOUND_LIB})
     endif()
     add_test(NAME Protek506Tests COMMAND Protek506Tests)
 endif()

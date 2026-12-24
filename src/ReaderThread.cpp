@@ -3,6 +3,7 @@
 // ============================================================
 #include "ReaderThread.h"
 
+#include "ConnectionMonitor.h"
 #include "Timestamp.h"
 
 #include <algorithm>
@@ -11,8 +12,10 @@
 wxDEFINE_EVENT(EVT_DMM_READING, DmmReadingEvent);
 wxDEFINE_EVENT(EVT_DMM_ERROR, wxCommandEvent);
 wxDEFINE_EVENT(EVT_DMM_CONNECTED, wxCommandEvent);
+wxDEFINE_EVENT(EVT_DMM_STATUS, wxCommandEvent);
 
 namespace {
+constexpr int kFrameTimeoutMs = 6000;
 constexpr int kWatchdogLimit = 5;
 }
 
@@ -40,7 +43,7 @@ void ReaderThread::RequestStop()
 
 wxThread::ExitCode ReaderThread::Entry()
 {
-    if (!m_serial.Open(m_port, 1200, 7, 2, 'N', 1000))
+    if (!m_serial.Open(m_port, 1200, 7, 2, 'N', kFrameTimeoutMs))
     {
         ++m_serialErrorCount;
         PostError(wxString::Format("Cannot open port %s: %s",
@@ -50,18 +53,24 @@ wxThread::ExitCode ReaderThread::Entry()
 
     PostConnected();
 
-    int consecutiveMisses = 0;
+    ConnectionMonitor monitor(kWatchdogLimit);
 
     while (!m_stop.load() && !TestDestroy())
     {
         const auto cycleStart = std::chrono::steady_clock::now();
 
-        if (m_serial.WriteByte('\n') != 1)
+        // Capacitance / inductance / frequency can take several seconds.
+        // If a previous read timed out mid-frame, keep waiting instead of
+        // sending another trigger that would desynchronise the meter.
+        if (!m_serial.HasPendingBytes())
         {
-            ++m_serialErrorCount;
-            PostError(wxString::Format("Serial write error: %s",
-                m_serial.LastError().empty() ? "short write" : m_serial.LastError()));
-            break;
+            if (m_serial.WriteByte('\n') != 1)
+            {
+                ++m_serialErrorCount;
+                PostError(wxString::Format("Serial write error: %s",
+                    m_serial.LastError().empty() ? "short write" : m_serial.LastError()));
+                break;
+            }
         }
 
         std::string line = m_serial.ReadLine('\r', 256);
@@ -72,40 +81,35 @@ wxThread::ExitCode ReaderThread::Entry()
         if (!m_serial.LastError().empty())
         {
             ++m_serialErrorCount;
+            monitor.Observe(LinkObservation::SerialError);
             PostError(wxString::Format("Serial read error: %s", m_serial.LastError()));
             break;
         }
 
+        LinkAction action = LinkAction::None;
         if (!line.empty())
         {
             DmmReading r = m_parser.Parse(line);
             if (r.valid)
             {
-                consecutiveMisses = 0;
+                action = monitor.Observe(LinkObservation::ValidReading);
                 PostReading(r);
             }
             else
             {
                 ++m_parseFailCount;
-                ++consecutiveMisses;
+                action = monitor.Observe(LinkObservation::ParseFail);
             }
         }
         else
         {
             ++m_timeoutCount;
-            ++consecutiveMisses;
+            action = monitor.Observe(LinkObservation::Timeout);
         }
 
-        if (consecutiveMisses >= kWatchdogLimit)
+        if (action == LinkAction::WarnWaiting)
         {
-            PostError(wxString::Format(
-                "No valid data from the meter after %d attempts "
-                "(timeouts: %ld, parse failures: %ld). "
-                "Check the cable, RS232 mode, and that the adapter is still plugged in.",
-                kWatchdogLimit,
-                static_cast<long>(m_timeoutCount.load()),
-                static_cast<long>(m_parseFailCount.load())));
-            break;
+            PostStatus("Connected - waiting for meter data...");
         }
 
         // Inter-sample delay is measured from the start of this poll cycle
@@ -150,5 +154,13 @@ void ReaderThread::PostConnected()
     if (!m_sink) return;
     auto* evt = new wxCommandEvent(EVT_DMM_CONNECTED);
     evt->SetString(m_port);
+    wxQueueEvent(m_sink, evt);
+}
+
+void ReaderThread::PostStatus(const wxString& msg)
+{
+    if (!m_sink) return;
+    auto* evt = new wxCommandEvent(EVT_DMM_STATUS);
+    evt->SetString(msg);
     wxQueueEvent(m_sink, evt);
 }

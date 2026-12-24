@@ -32,7 +32,7 @@ public:
               int    dataBits    = 7,
               int    stopBits    = 2,
               char   parity      = 'N',
-              int    timeoutMs   = 1000);
+              int    timeoutMs   = 6000);
     void Close();
     bool IsOpen() const;
 
@@ -55,6 +55,7 @@ public:
 
     bool TimedOut() const { return m_timedOut; }
     bool Interrupted() const { return m_interrupted; }
+    bool HasPendingBytes() const { return !m_rxBuffer.empty(); }
 
 private:
     void SetError(const std::string& msg);
