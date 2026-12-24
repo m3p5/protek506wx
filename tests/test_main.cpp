@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -186,7 +187,11 @@ static void TestCsvLogger()
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "protek506_csv_tests";
     fs::create_directories(dir);
+#ifdef _WIN32
+    const fs::path file = dir / L"utf8_\u03a9.csv";
+#else
     const fs::path file = dir / "utf8_\xce\xa9.csv";
+#endif
     fs::remove(file);
 
     CsvLogger log;
@@ -243,11 +248,24 @@ static void TestTimestamp()
 
 int main()
 {
-    TestManualTable();
-    TestParserExtras();
-    TestStatsKeepsRunOnOverload();
-    TestCsvLogger();
-    TestTimestamp();
+    try
+    {
+        std::cerr << "Running parser table tests\n" << std::flush;
+        TestManualTable();
+        std::cerr << "Running parser extra tests\n" << std::flush;
+        TestParserExtras();
+        std::cerr << "Running stats tests\n" << std::flush;
+        TestStatsKeepsRunOnOverload();
+        std::cerr << "Running CSV tests\n" << std::flush;
+        TestCsvLogger();
+        std::cerr << "Running timestamp tests\n" << std::flush;
+        TestTimestamp();
+    }
+    catch (const std::exception& ex)
+    {
+        std::cerr << "Unhandled exception: " << ex.what() << "\n";
+        return 1;
+    }
 
     if (g_fails)
     {

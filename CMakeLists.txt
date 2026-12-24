@@ -111,7 +111,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 if(MSVC)
-    target_compile_options(${PROJECT_NAME} PRIVATE /W3 /permissive-)
+    target_compile_options(${PROJECT_NAME} PRIVATE /W3 /permissive- /utf-8)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         _CRT_SECURE_NO_WARNINGS
         _WINSOCK_DEPRECATED_NO_WARNINGS
@@ -143,7 +143,7 @@ if(PROTEK_BUILD_TESTS)
     )
     target_include_directories(Protek506Tests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
     if(MSVC)
-        target_compile_options(Protek506Tests PRIVATE /W3 /permissive-)
+        target_compile_options(Protek506Tests PRIVATE /W3 /permissive- /utf-8)
         target_compile_definitions(Protek506Tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(Protek506Tests PRIVATE -Wall -Wextra -Wpedantic)

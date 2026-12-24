@@ -3,6 +3,7 @@
 // ============================================================
 #include "CsvLogger.h"
 
+#include <exception>
 #include <filesystem>
 #include <system_error>
 
@@ -28,7 +29,17 @@ bool CsvLogger::Open(const std::string& filePath)
     m_writeOk  = true;
     m_lastError.clear();
 
-    const fs::path path = Utf8Path(filePath);
+    fs::path path;
+    try
+    {
+        path = Utf8Path(filePath);
+    }
+    catch (const std::exception& ex)
+    {
+        m_lastError = std::string("Invalid log path: ") + ex.what();
+        m_writeOk   = false;
+        return false;
+    }
     std::error_code ec;
     const bool exists = fs::exists(path, ec);
     const auto size   = exists ? fs::file_size(path, ec) : 0;
