@@ -4,7 +4,7 @@
 #include "ConnectionMonitor.h"
 
 ConnectionMonitor::ConnectionMonitor(int warnAfterMisses)
-    : m_warnAfter(warnAfterMisses > 0 ? warnAfterMisses : 5)
+    : m_warnAfter(warnAfterMisses > 0 ? warnAfterMisses : 1)
     , m_misses(0)
     , m_warning(false)
 {

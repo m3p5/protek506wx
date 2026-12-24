@@ -273,10 +273,10 @@ static void TestCsvLogger()
 
 static void TestConnectionMonitor()
 {
-    ConnectionMonitor monitor(5);
+    // Production warns after one 12 s frame timeout, which is long enough
+    // for IND OL (~6.1 s) and CAP OL (~8.8 s) without flashing the status.
+    ConnectionMonitor monitor(1);
 
-    for (int i = 0; i < 4; ++i)
-        CHECK(monitor.Observe(LinkObservation::Timeout) == LinkAction::None);
     CHECK(monitor.Observe(LinkObservation::Timeout) == LinkAction::WarnWaiting);
     CHECK(monitor.WarningActive());
 

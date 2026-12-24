@@ -15,8 +15,10 @@ wxDEFINE_EVENT(EVT_DMM_CONNECTED, wxCommandEvent);
 wxDEFINE_EVENT(EVT_DMM_STATUS, wxCommandEvent);
 
 namespace {
-constexpr int kFrameTimeoutMs = 6000;
-constexpr int kWatchdogLimit = 5;
+constexpr int kFrameTimeoutMs = 12000;
+// One full frame timeout is 12 s, which covers IND OL (~6.1 s) and
+// CAP OL (~8.8 s).  The waiting status appears only after that interval.
+constexpr int kWatchdogLimit = 1;
 }
 
 ReaderThread::ReaderThread(wxEvtHandler* sink,

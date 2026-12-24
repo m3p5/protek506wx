@@ -12,7 +12,7 @@ Version 1.6.0
 - Build against wxWidgets 3.2 and 3.4 with imported CMake targets, bundle the macOS `.icns` icon, and enable the Windows icon resource.
 - Store settings under the user config directory (`~/.config/Protek506Logger/` on Linux).
 - Replace pipe-delimited reader events with a typed reading event, share one clock sample for date and time, and add unit tests plus GitHub Actions CI.
-- Keep the connection alive when capacitance or inductance replies are slow or briefly missing.  The no-data watchdog now shows a status warning instead of a fatal connection-error dialog, the frame timeout covers the meter's slower CAP/IND/frequency replies, and `read() == 0` is treated as a disconnect only when the port also reports hangup or error.
+- Keep the connection alive when capacitance or inductance replies are slow or briefly missing.  The no-data watchdog now shows a status warning instead of a fatal connection-error dialog, the frame timeout and waiting-status threshold are 12 seconds so `IND OL` (~6.1 s) and `CAP OL` (~8.8 s) have headroom, and `read() == 0` is treated as a disconnect only when the port also reports hangup or error.
 
 Version 1.5.3
 

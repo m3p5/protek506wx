@@ -32,7 +32,7 @@ public:
               int    dataBits    = 7,
               int    stopBits    = 2,
               char   parity      = 'N',
-              int    timeoutMs   = 6000);
+              int    timeoutMs   = 12000);
     void Close();
     bool IsOpen() const;
 

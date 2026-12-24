@@ -52,7 +52,7 @@ int RemainingMs(const std::chrono::steady_clock::time_point& deadline)
 #pragma comment(lib, "setupapi.lib")
 
 SerialPort::SerialPort()
-    : m_timeoutMs(6000)
+    : m_timeoutMs(12000)
     , m_handle(INVALID_HANDLE_VALUE)
     , m_open(false)
     , m_timedOut(false)
@@ -117,7 +117,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                       int dataBits, int stopBits, char parity, int timeoutMs)
 {
     Close();
-    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 6000;
+    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 12000;
 
     std::string path = "\\\\.\\" + device;
     m_handle = CreateFileA(path.c_str(),
@@ -166,7 +166,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
     ct.ReadTotalTimeoutMultiplier  = 0;
     ct.ReadTotalTimeoutConstant    = 50;
     ct.WriteTotalTimeoutMultiplier = 0;
-    ct.WriteTotalTimeoutConstant   = timeoutMs > 0 ? timeoutMs : 6000;
+    ct.WriteTotalTimeoutConstant   = timeoutMs > 0 ? timeoutMs : 12000;
     if (!SetCommTimeouts(m_handle, &ct))
     {
         SetError("SetCommTimeouts failed");
@@ -315,7 +315,7 @@ void SerialPort::ResetIoState()
 #endif
 
 SerialPort::SerialPort()
-    : m_timeoutMs(6000)
+    : m_timeoutMs(12000)
     , m_fd(-1)
     , m_wakeRd(-1)
     , m_wakeWr(-1)
@@ -474,7 +474,7 @@ bool SerialPort::Open(const std::string& device, int baudRate,
                       int dataBits, int stopBits, char parity, int timeoutMs)
 {
     Close();
-    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 6000;
+    m_timeoutMs = timeoutMs > 0 ? timeoutMs : 12000;
 
     m_fd = ::open(device.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (m_fd < 0)

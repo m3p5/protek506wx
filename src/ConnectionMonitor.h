@@ -22,7 +22,7 @@ enum class LinkAction
 class ConnectionMonitor
 {
 public:
-    explicit ConnectionMonitor(int warnAfterMisses = 5);
+    explicit ConnectionMonitor(int warnAfterMisses = 1);
 
     LinkAction Observe(LinkObservation observation);
     void Reset();
