@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 static int g_fails = 0;
@@ -220,16 +221,19 @@ static void TestCsvLogger()
     CHECK(log.Write("2026-12-24", "12:00:00.3", "DC", "1.2", "V", "DC 1.2 V"));
     log.Close();
 
-    std::ifstream in(file);
-    std::string content((std::istreambuf_iterator<char>(in)),
-                        std::istreambuf_iterator<char>());
-    CHECK(content.find("DC 1.1 V\n2026-12-24,12:00:00.3") != std::string::npos);
+    {
+        std::ifstream in(file);
+        std::string content((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+        CHECK(content.find("DC 1.1 V\n2026-12-24,12:00:00.3") != std::string::npos);
+    }
 
     CsvLogger bad;
     CHECK(!bad.Open((dir / "missing" / "nope.csv").u8string()));
     CHECK(!bad.Write("d", "t", "m", "r", "u"));
 
-    fs::remove_all(dir);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 static void TestTimestamp()
