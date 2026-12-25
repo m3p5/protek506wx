@@ -1,8 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
 
-# ----------------------------------------------------------------
-# Guard against in-source builds
-# ----------------------------------------------------------------
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(FATAL_ERROR
         "In-source builds are not allowed.\n"
@@ -10,108 +7,112 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
         "  mkdir build && cd build && cmake ..")
 endif()
 
-# ----------------------------------------------------------------
-# macOS deployment target — must be set BEFORE project().
-# ----------------------------------------------------------------
 if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING
         "Minimum macOS deployment version")
 endif()
 
-# Version kept in sync with APP_VERSION in MainFrame.cpp
-project(Protek506Logger VERSION 1.5.3 LANGUAGES CXX)
+project(Protek506Logger VERSION 1.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # ----------------------------------------------------------------
-# wxWidgets
-#
-# 'adv' is REQUIRED (not optional): wxListCtrl and wxAboutBox live
-# there on many wxWidgets package configurations.  Leaving it as
-# OPTIONAL_COMPONENTS causes silent build success followed by linker
-# errors at link time.
+# wxWidgets — prefer CONFIG imported targets (wx::core / wx::base /
+# wx::adv).  Fall back to CMake's FindwxWidgets module, which on
+# CMake >= 3.27 also provides wxWidgets::wxWidgets.
 # ----------------------------------------------------------------
-find_package(wxWidgets REQUIRED
-    COMPONENTS core base adv
-)
-include(${wxWidgets_USE_FILE})
+set(PROTEK_WX_LIBS "")
+find_package(wxWidgets CONFIG QUIET COMPONENTS core base adv)
+if(TARGET wx::core AND TARGET wx::base)
+    list(APPEND PROTEK_WX_LIBS wx::core wx::base)
+    if(TARGET wx::adv)
+        list(APPEND PROTEK_WX_LIBS wx::adv)
+    endif()
+    message(STATUS "Using wxWidgets CONFIG imported targets")
+else()
+    find_package(wxWidgets REQUIRED COMPONENTS core base adv)
+    if(TARGET wxWidgets::wxWidgets)
+        list(APPEND PROTEK_WX_LIBS wxWidgets::wxWidgets)
+        message(STATUS "Using wxWidgets::wxWidgets imported target")
+    else()
+        if(wxWidgets_USE_FILE)
+            include(${wxWidgets_USE_FILE})
+        else()
+            include(UsewxWidgets)
+        endif()
+        list(APPEND PROTEK_WX_LIBS ${wxWidgets_LIBRARIES})
+        message(STATUS "Using classic wxWidgets_LIBRARIES fallback")
+    endif()
+endif()
 
-# ----------------------------------------------------------------
-# Sources
-# ----------------------------------------------------------------
-set(SOURCES
+configure_file(
+    ${CMAKE_SOURCE_DIR}/src/Version.h.in
+    ${CMAKE_BINARY_DIR}/generated/Version.h
+    @ONLY)
+
+set(CORE_SOURCES
+    src/DmmParser.cpp
+    src/CsvLogger.cpp
+    src/StatsModel.cpp
+    src/Timestamp.cpp
+    src/SerialPort.cpp
+    src/ConnectionMonitor.cpp
+)
+
+set(APP_SOURCES
     src/App.cpp
     src/MainFrame.cpp
     src/ReaderThread.cpp
-    src/DmmParser.cpp
-    src/CsvLogger.cpp
-    src/SerialPort.cpp
+    ${CORE_SOURCES}
 )
 
-# ----------------------------------------------------------------
-# Platform-specific extras
-# ----------------------------------------------------------------
 if(WIN32)
-    # Windows resource file for icon + version info
-    list(APPEND SOURCES resources/win32.rc)
-
-    # WIN32 = no console window (GUI subsystem)
-    add_executable(${PROJECT_NAME} WIN32 ${SOURCES})
-
-    # setupapi for serial port enumeration
+    configure_file(
+        ${CMAKE_SOURCE_DIR}/resources/win32.rc.in
+        ${CMAKE_BINARY_DIR}/generated/win32.rc
+        @ONLY)
+    list(APPEND APP_SOURCES ${CMAKE_BINARY_DIR}/generated/win32.rc)
+    add_executable(${PROJECT_NAME} WIN32 ${APP_SOURCES})
     target_link_libraries(${PROJECT_NAME} PRIVATE setupapi)
-
+    target_include_directories(${PROJECT_NAME} PRIVATE
+        ${CMAKE_SOURCE_DIR}/resources)
 elseif(APPLE)
-    # macOS app bundle
     set(MACOSX_BUNDLE_BUNDLE_NAME    "Protek 506 Logger")
-    # Avoid the reserved com.example domain
     set(MACOSX_BUNDLE_GUI_IDENTIFIER "org.opensource.protek506logger")
     set(MACOSX_BUNDLE_SHORT_VERSION  "${PROJECT_VERSION}")
     set(MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
 
-    # App icon (optional — silently skipped if file absent)
-    set(ICON_FILE "${CMAKE_SOURCE_DIR}/resources/protek506.ico")
+    set(ICON_FILE "${CMAKE_SOURCE_DIR}/resources/protek506.icns")
     if(EXISTS "${ICON_FILE}")
-        list(APPEND SOURCES ${ICON_FILE})
+        list(APPEND APP_SOURCES ${ICON_FILE})
         set_source_files_properties(${ICON_FILE}
             PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-        set(MACOSX_BUNDLE_ICON_FILE protek506.ico)
+        set(MACOSX_BUNDLE_ICON_FILE protek506.icns)
     endif()
 
-    add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${SOURCES})
+    add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${APP_SOURCES})
 
-    # IOKit + CoreFoundation for serial port enumeration on macOS
     find_library(IOKIT_LIB     IOKit)
     find_library(COREFOUND_LIB CoreFoundation)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         ${IOKIT_LIB} ${COREFOUND_LIB})
-
 else()
-    # Linux
-    # Explicitly link pthreads: wxThread uses it and some wxWidgets
-    # package configurations do not pull it in transitively, causing
-    # undefined references to pthread_create at link time.
     find_package(Threads REQUIRED)
-    add_executable(${PROJECT_NAME} ${SOURCES})
+    add_executable(${PROJECT_NAME} ${APP_SOURCES})
     target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads)
 endif()
 
-# ----------------------------------------------------------------
-# wxWidgets link (all platforms)
-# ----------------------------------------------------------------
-target_link_libraries(${PROJECT_NAME} PRIVATE ${wxWidgets_LIBRARIES})
+target_link_libraries(${PROJECT_NAME} PRIVATE ${PROTEK_WX_LIBS})
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${wxWidgets_INCLUDE_DIRS}
     src
+    ${CMAKE_BINARY_DIR}/generated
 )
 
-# ----------------------------------------------------------------
-# Compiler warnings / definitions
-# ----------------------------------------------------------------
 if(MSVC)
-    target_compile_options(${PROJECT_NAME} PRIVATE /W3 /permissive-)
+    target_compile_options(${PROJECT_NAME} PRIVATE /W3 /permissive- /utf-8)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         _CRT_SECURE_NO_WARNINGS
         _WINSOCK_DEPRECATED_NO_WARNINGS
@@ -123,10 +124,39 @@ else()
     )
 endif()
 
-# ----------------------------------------------------------------
-# Install (optional)
-# ----------------------------------------------------------------
 install(TARGETS ${PROJECT_NAME}
     RUNTIME DESTINATION bin
     BUNDLE  DESTINATION .
 )
+
+# ----------------------------------------------------------------
+# Unit tests (no GUI / wxWidgets required)
+# ----------------------------------------------------------------
+option(PROTEK_BUILD_TESTS "Build Protek506Logger unit tests" ON)
+if(PROTEK_BUILD_TESTS)
+    enable_testing()
+    add_executable(Protek506Tests
+        tests/test_main.cpp
+        src/DmmParser.cpp
+        src/CsvLogger.cpp
+        src/StatsModel.cpp
+        src/Timestamp.cpp
+        src/ConnectionMonitor.cpp
+        src/SerialPort.cpp
+    )
+    target_include_directories(Protek506Tests PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+    if(MSVC)
+        target_compile_options(Protek506Tests PRIVATE /W3 /permissive- /utf-8)
+        target_compile_definitions(Protek506Tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(Protek506Tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(WIN32)
+        target_link_libraries(Protek506Tests PRIVATE setupapi)
+    elseif(APPLE)
+        find_library(IOKIT_LIB IOKit)
+        find_library(COREFOUND_LIB CoreFoundation)
+        target_link_libraries(Protek506Tests PRIVATE ${IOKIT_LIB} ${COREFOUND_LIB})
+    endif()
+    add_test(NAME Protek506Tests COMMAND Protek506Tests)
+endif()

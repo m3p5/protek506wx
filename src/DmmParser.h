@@ -3,7 +3,7 @@
 //  Protek506Logger — DmmParser.h
 //  Parses raw ASCII lines from the Protek 506.
 //
-//  Protocol (from manual, section 7, "DATA FORMAT", page 45):
+//  Protocol (manual section 7, "DATA FORMAT", page 45):
 //
 //  The meter sends a plain ASCII line terminated by CR (0x0D)
 //  in response to each LF (0x0A) trigger from the host.
@@ -16,7 +16,7 @@
 //    AC    AC voltage or current
 //    RES   Resistance
 //    BUZ   Continuity (buzzer)
-//    DIOD  Diode test (some firmware reports the word as "DIO")
+//    DIO   Diode test (manual table; some firmware reports "DIOD")
 //    LOG   Logic level
 //    FR    Frequency
 //    CAP   Capacitance
@@ -24,32 +24,53 @@
 //    TEMP  Temperature
 //
 //  VALUE is a numeric string (e.g. "3.999", "-0.001") or a
-//  special token: "OL" (overload), "SHORT", "OPEN", "HIGH",
-//  "LOW", "GOOD", "----".
+//  special token.  The manual documents overload as "0L"
+//  (digit zero + L).  Other tokens: "SHORT", "OPEN", "HIGH",
+//  "LOW", "GOOD", "UNDET".
 //
-//  UNITS is a short ASCII string, e.g. "V", "mV", "MOH", "KOH",
-//  "OH", "MHz", "kHz", "uF", "nF", "C", "F".
-//
-//  The meter sends data after receiving '\n' (0x0A).
+//  UNITS examples from the table: "V", "mV", "uA", "mA", "A",
+//  "OHM", "MOHM", "MHz", "kHz", "uF", "H", "^C".
 //
 //  Serial settings: 1200 baud, 7 data bits, 2 stop bits, no parity.
 // ============================================================
 #include <string>
 
+enum class DmmValueKind
+{
+    Unknown = 0,
+    Numeric,
+    Overload,
+    Open,
+    Short,
+    Good,
+    LogicHigh,
+    LogicLow,
+    LogicUndef
+};
+
 struct DmmReading
 {
-    bool        valid        = false;
-    std::string modeCode;       // full mode word as sent, e.g. "DC", "RES", "TEMP"
-    std::string modeName;       // friendly display name, e.g. "DC", "FREQ", "TEMP"
-    std::string rawValue;       // e.g. "3.141", "OL", "High", "----"
-    std::string units;          // e.g. "V", "kΩ", "°C"  (UTF-8)
-    std::string rawLine;        // original line for logging/debug
-    bool        isOverload   = false;
-    bool        isOpen       = false;
-    bool        isShort      = false;
-    bool        isLogicHigh  = false;
-    bool        isLogicLow   = false;
-    bool        isLogicUndef = false;
+    bool         valid          = false;
+    std::string  modeCode;       // full mode word as sent, e.g. "DC", "RES", "TEMP"
+    std::string  modeName;       // friendly display name, e.g. "DC", "FREQ", "TEMP"
+    std::string  rawValue;       // e.g. "3.141", "OL", "High", "----"
+    std::string  units;          // e.g. "V", "kΩ", "°C"  (UTF-8)
+    std::string  rawLine;        // original line for logging/debug
+    DmmValueKind valueKind      = DmmValueKind::Unknown;
+    bool         hasNumericValue = false;
+    double       numericValue   = 0.0;
+    bool         isOverload     = false;
+    bool         isOpen         = false;
+    bool         isShort        = false;
+    bool         isLogicHigh    = false;
+    bool         isLogicLow     = false;
+    bool         isLogicUndef   = false;
+
+    bool IsSpecial() const
+    {
+        return valueKind != DmmValueKind::Numeric &&
+               valueKind != DmmValueKind::Unknown;
+    }
 };
 
 class DmmParser
@@ -65,9 +86,12 @@ public:
     // mode word.  Used as a cheap pre-filter before full parsing.
     static bool IsKnownModeCode(char c);
 
-private:
-    // Returns the friendly display name for a mode word, e.g. "FR" → "FREQ".
-    std::string MapMode(const std::string& word) const;
+    // Strict numeric parse: optional sign, digits, optional fractional part.
+    // Rejects partial strings such as "12abc" or "1.2.3".
+    static bool ParseStrictNumber(const std::string& text, double& out);
 
-    void ParseValueAndUnits(const std::string& rest, DmmReading& out) const;
+private:
+    void ParseValueAndUnits(const std::string& modeWord,
+                            const std::string& rest,
+                            DmmReading& out) const;
 };

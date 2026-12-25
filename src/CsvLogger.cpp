@@ -2,7 +2,21 @@
 //  Protek506Logger — CsvLogger.cpp
 // ============================================================
 #include "CsvLogger.h"
-#include <sys/stat.h>
+
+#include <exception>
+#include <filesystem>
+#include <system_error>
+
+namespace fs = std::filesystem;
+
+static fs::path Utf8Path(const std::string& utf8)
+{
+#if defined(_WIN32)
+    return fs::u8path(utf8);
+#else
+    return fs::path(utf8);
+#endif
+}
 
 CsvLogger::CsvLogger() : m_rowCount(0), m_writeOk(true) {}
 CsvLogger::~CsvLogger() { Close(); }
@@ -13,14 +27,38 @@ bool CsvLogger::Open(const std::string& filePath)
     m_filePath = filePath;
     m_rowCount = 0;
     m_writeOk  = true;
+    m_lastError.clear();
 
-    // Check if file exists and is non-empty
-    bool needHeader = true;
-    struct stat st;
-    if (stat(filePath.c_str(), &st) == 0 && st.st_size > 0)
-        needHeader = false;
+    fs::path path;
+    try
+    {
+        path = Utf8Path(filePath);
+    }
+    catch (const std::exception& ex)
+    {
+        m_lastError = std::string("Invalid log path: ") + ex.what();
+        m_writeOk   = false;
+        return false;
+    }
+    std::error_code ec;
+    const bool exists = fs::exists(path, ec);
+    const auto size   = exists ? fs::file_size(path, ec) : 0;
+    const bool needHeader = !exists || ec || size == 0;
 
-    m_file.open(filePath, std::ios::app);
+    bool needsLeadingNewline = false;
+    if (!needHeader)
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (in)
+        {
+            in.seekg(-1, std::ios::end);
+            char last = '\0';
+            if (in.get(last) && last != '\n')
+                needsLeadingNewline = true;
+        }
+    }
+
+    m_file.open(path, std::ios::binary | std::ios::app);
     if (!m_file.is_open())
     {
         m_lastError = "Cannot open file: " + filePath;
@@ -29,7 +67,16 @@ bool CsvLogger::Open(const std::string& filePath)
     }
 
     if (needHeader)
+    {
+        // UTF-8 BOM so Excel on Windows shows ° and Ω correctly.
+        const unsigned char bom[] = { 0xEF, 0xBB, 0xBF };
+        m_file.write(reinterpret_cast<const char*>(bom), 3);
         m_file << "date,time,mode,reading,units,raw\n";
+    }
+    else if (needsLeadingNewline)
+    {
+        m_file << "\n";
+    }
 
     m_file.flush();
     if (m_file.fail())
@@ -53,14 +100,19 @@ bool CsvLogger::IsOpen() const
     return m_file.is_open();
 }
 
-void CsvLogger::Write(const std::string& date,
+bool CsvLogger::Write(const std::string& date,
                       const std::string& time,
                       const std::string& mode,
                       const std::string& reading,
                       const std::string& units,
                       const std::string& rawLine)
 {
-    if (!m_file.is_open()) return;
+    if (!m_file.is_open())
+    {
+        m_lastError = "Log file is not open";
+        m_writeOk   = false;
+        return false;
+    }
 
     m_file << Escape(date)    << ","
            << Escape(time)    << ","
@@ -70,32 +122,30 @@ void CsvLogger::Write(const std::string& date,
            << Escape(rawLine) << "\n";
     m_file.flush();
 
-    // fix #12: Detect write failure (e.g. disk full) after each row.
-    // Close the file so IsOpen() returns false, letting the caller know
-    // logging has silently stopped.
     if (m_file.fail())
     {
         m_lastError = "Write error (disk full or I/O error)";
         m_writeOk   = false;
         m_file.close();
-        return;
+        return false;
     }
 
     ++m_rowCount;
+    return true;
 }
 
 std::string CsvLogger::Escape(const std::string& field)
 {
-    // If the field contains comma, quote, or newline — wrap in double-quotes
     bool needsQuote = (field.find(',')  != std::string::npos ||
                        field.find('"')  != std::string::npos ||
-                       field.find('\n') != std::string::npos);
+                       field.find('\n') != std::string::npos ||
+                       field.find('\r') != std::string::npos);
     if (!needsQuote) return field;
 
     std::string out = "\"";
     for (char c : field)
     {
-        if (c == '"') out += "\"\""; // escape embedded quotes
+        if (c == '"') out += "\"\"";
         else          out += c;
     }
     out += "\"";
